@@ -29,7 +29,7 @@
 1. Skim this file top-to-bottom, then [`docx/design_travacs.md`](docx/design_travacs.md) §0–§14.
 2. Regenerate the gitignored Firebase config (see [First-time setup](#a-first-time-setup-on-a-fresh-clone)) —
    the app **will not build** without `app/lib/firebase_options.dart`.
-3. `cd app; flutter pub get; flutter analyze; flutter test` — expect **104 passing tests**, analyzer clean.
+3. `cd app; flutter pub get; flutter analyze; flutter test` — expect **125 passing tests**, analyzer clean.
 4. Build + install on the connected phone (see [Build & run](#b-build--run-on-the-phone)).
 5. Before changing anything, read the [Golden Rules](#golden-rules-do-not-regress-these).
 
@@ -97,18 +97,22 @@ TravAcs/
 │   │       └── features/          # one folder per feature: auth, profile, requester, volunteer,
 │   │                              #   admin, shell, startup, shared (+ *_controller.dart)
 │   ├── android/                   # Gradle (Kotlin DSL); local.properties (gitignored) holds SDK paths
-│   └── test/                      # 101 offline tests (domain, repository, provider, widget_flow,
-│                                  #   error_mapper, accessibility)
+│   └── test/                      # 125 offline tests (domain, repository, provider, widget flows,
+│                                  #   error_mapper, accessibility, notification routing, trip_otp…)
 │
 ├── firebase/                      # backend (run firebase CLI from HERE — no .firebaserc)
-│   ├── firebase.json              # emulator ports (auth 9099, firestore 8080), functions config
+│   ├── firebase.json              # emulator ports (auth 9099, firestore 8080, storage 9199), functions + hosting config
+│   ├── storage.rules              # Storage Security Rules (travel-expense receipts)
+│   ├── public/                    # Firebase Hosting: public legal / agreement / account-deletion pages
 │   ├── firestore.rules            # Security Rules (default-deny, function-only writes)
 │   ├── firestore.indexes.json     # composite indexes for the watch queries
 │   ├── TESTING.md                 # how to run the emulator test suites
 │   ├── functions/                 # Cloud Functions (TypeScript, Node 22, firebase-functions v5)
-│   │   ├── src/index.ts           # the 8 functions
-│   │   └── test/index.test.ts     # 54 functions tests (firebase-functions-test + emulator)
-│   └── rules-tests/test/firestore.test.js  # 39 rules tests (@firebase/rules-unit-testing)
+│   │   ├── src/index.ts           # all 22 functions (callables, Firestore trigger, scheduled, webhook)
+│   │   └── test/index.test.ts     # 63 functions tests (firebase-functions-test + emulator)
+│   └── rules-tests/test/
+│       ├── firestore.test.js      # 41 Firestore rules tests (@firebase/rules-unit-testing)
+│       └── storage.test.js        # 5 Storage rules tests
 │
 └── docx/                          # documentation
     ├── design_travacs.md          # DEEP design source of truth (§0–§18)
@@ -152,9 +156,11 @@ Dart (entities + repository **interfaces**); `data` implements those interfaces 
 | `functionsProvider` | Provider | `FirebaseFunctions.instanceFor(region: 'asia-south2')` |
 
 ### Controllers (actions) — `*_controller.dart`
-`authControllerProvider` (requestOtp/verifyOtp/signOut) · `profileControllerProvider`
-(save/setServiceArea/setAvailability) · `requestControllerProvider` (create/cancel/accept/reschedule/
-cancelTrip/completeTrip/markPaid/markReceived/submitRating) · `adminControllerProvider` (approve/reject).
+`authControllerProvider` (requestOtp/verifyOtp/signOut/deleteAccount) · `profileControllerProvider`
+(save/setEmergencyContact/setServiceArea/setAvailability) · `requestControllerProvider` (create/cancel/
+accept/reschedule/respondReschedule/cancelTrip/startTrip/completeTrip/submitTravelExpense/
+uploadTravelReceipt/createRazorpayOrder/verifyRazorpayPayment/submitRating) · `adminControllerProvider`
+(approve/reject/ban/unban/setTravelCompensation/finalizePaymentReview/logManualTrip).
 
 ### Repositories — interface in `domain/repositories/`, impl in `data/repositories/`
 - **AuthRepository** → `FirebaseAuthRepository`: Phone-OTP (`verifyPhoneNumber` bridged to a Future),
@@ -219,10 +225,18 @@ TravAcser, who enters it, and `startTrip` records the flip). Scheduled functions
 | `finalizeExpiredPaymentReviews` | scheduled | Every five minutes, makes completed trips payable after their 90-minute review window. |
 | `setAccountBan` | onCall | Admin temporarily suspends or immediately restores a User or TravAcser account. |
 | `rescheduleTrip` | onCall | **Requester-only**, before start; validates a bounded future time; updates the request + all assignments' schedule and requires each TravAcser to re-confirm. |
+| `respondReschedule` | onCall | TravAcser continues (keeps the slot) or cancels (releases it, reopens the request) after a reschedule. |
+| `expireRescheduleConfirmations` | scheduled | Every 2 min, releases rescheduled assignments not confirmed by the deadline and reopens the request. |
+| `expireStaleRequests` | scheduled | Every 5 min, warns the User 30 min before start if still unaccepted, then auto-cancels at the start time. |
+| `widenGenderRequests` | scheduled | Every 2 min, widens `strict_same_gender` requests to all genders in the last 10% of lead time and fans out. |
 | `cancelTrip` | onCall | Either party. Requester → cancels the whole request + assignments. TravAcser → cancels their assignment, decrements `acceptedCount`, reopens the request to `broadcast`. |
-| `markPaid` / `markReceived` | onCall | Two-sided payment state machine (`pending`→`awaiting_other`→`confirmed`). `markPaid` is requester-only. |
+| `createRazorpayOrder` | onCall | **Requester-only**; creates one Razorpay order for the whole trip total (all TravAcsers) and returns the order id + `keyId`. Admins distribute each TravAcser's share manually. |
+| `verifyRazorpayPayment` | onCall | **Requester-only**; verifies the HMAC-SHA256 signature and marks the whole trip paid. |
+| `razorpayWebhook` | onRequest | Signed Razorpay webhook — durable, idempotent server-side reconciliation (source of truth if the app dies before verifying). |
 | `submitRating` | onCall | Mutual 1–5 rating after `completed`; updates the ratee's rolling `ratingAvg`/`ratingCount`; blocks duplicates. |
 | `setVerification` | onCall | **Admin-claim only**; approves/rejects a TravAcser; pushes the result. |
+| `logManualTrip` | onCall | **Admin-claim only**; logs a manually-booked (e.g. phone) trip into `tripLogs`. |
+| `deleteAccount` | onCall | Permanently deletes the signed-in account: anonymizes its assignments, removes devices + profile, deletes the Auth user. |
 
 ---
 
@@ -241,9 +255,9 @@ friction).
 | M7 | Admin verification (`setVerification` + admin screen) | `master_m7` |
 | **M8** | **Graceful error handling** — Failure taxonomy, mapper, stream mapping, global boundary, Crashlytics; users never see raw errors | `master_m8` |
 | **M9** | **Accessibility pass** — text-scale clamp, status-not-colour-only, MergeSemantics, announcements, `meetsGuideline` tests | `master_m9` |
-| **M10** | **Automated tests** — M10a 53 offline tests; M10b 25 rules + 10 functions emulator tests; M10c GitHub Actions CI | `master_m10`, `master_m10a/b/c` |
+| **M10** | **Automated tests** — M10a 53 offline tests; M10b 25 rules + 10 functions emulator tests (counts at the time; suites have grown since); M10c GitHub Actions CI | `master_m10`, `master_m10a/b/c` |
 | **M11** | **Store-release prep (Android)** — engineering and authenticated in-app account deletion are implemented; Play Console, public legal/deletion pages, reviewer access, and production submission remain. See `docx/m11-store-release-plan.md`. | `master_m11a` |
-| **M12** | **Feature-completion / gap-fill** — fixed the collection-group rules bug (My Trips), built real History tabs (replacing placeholders), made the active-trip lifecycle first-class, **removed OTP** (trips auto-start at `scheduledStartAt`; either party ends), added **reschedule** (User) + **cancel** (both sides), and redesigned the request form (gender-preference dropdown, TravAcser slider, dropped landmark + male/female split). | `master_m12` |
+| **M12** | **Feature-completion / gap-fill** — fixed the collection-group rules bug (My Trips), built real History tabs (replacing placeholders), made the active-trip lifecycle first-class, **removed the SMS OTP** (trips briefly auto-started at `scheduledStartAt` — later superseded by the offline start-code, see note below; either party ends), added **reschedule** (User) + **cancel** (both sides), and redesigned the request form (gender-preference dropdown, TravAcser slider, dropped landmark + male/female split). | `master_m12` |
 | **M13** | **App menu** — centralized the AppBar in the shell with a navigation **Drawer** (`presentation/features/menu/`): Contact us, About (built-in `showAboutDialog`), Rate us on Google Play, Terms, Privacy, Sign out + a dismiss button. | `master_m13` |
 | **M14** | **A11y label + control fixes** — icon-only buttons now set `Icon(semanticLabel:)` (tooltip alone isn't read as the TalkBack name); removed a merging `Semantics` wrapper on the request-form stepper; replaced the broken TravAcser **slider** with an accessible **1–10 dropdown** (decoupled from traveller count). Client-only. | `master_m14` |
 | **M15** | **Scalable registration consent** — replaced the screen-reader-heavy embedded role agreements with a concise summary, explicit checkbox, role-specific hosted agreement link, and unchanged uppercase-name/versioned acceptance. Published the complete User and TravAcser agreements on Firebase Hosting. | `master_m15` |
@@ -274,6 +288,10 @@ friction).
 ## Environment & toolchain (this dev machine)
 Windows 11 **ARM64**, corporate-managed (**no admin**; MSI installers blocked). Everything is a
 portable ZIP install. Shell is **PowerShell**.
+
+> **Paths are machine-specific.** The paths below (and in the cookbook) are for the original dev
+> machine, where the repo lives at `C:\Users\sauprasad\travacs\TravAcs`. On any other checkout,
+> substitute your own repo root and toolchain locations.
 
 | Tool | Path / value |
 |---|---|
@@ -351,7 +369,8 @@ Useful: `flutter devices` (list connected devices), `& $adb devices` (raw adb li
 ```powershell
 cd C:\Users\sauprasad\travacs\TravAcs\app
 flutter analyze        # must be clean (no issues)
-flutter test           # 101 tests: domain, repository, provider, widget_flow, error_mapper, accessibility
+flutter test           # 125 tests: domain, repository, provider, widget flows, error_mapper, accessibility, …
+flutter test --plain-name "substring"   # run only tests whose name matches
 flutter test test/domain_test.dart   # run a single file
 ```
 
@@ -362,11 +381,15 @@ $env:JAVA_HOME = "C:\Users\sauprasad\dev-tools\jdk17\jdk-17.0.19+10"
 $env:PATH      = "$env:JAVA_HOME\bin;$env:PATH"
 cd C:\Users\sauprasad\travacs\TravAcs\firebase
 
-# Security Rules tests (25)
+# Firestore Security Rules tests (41)
 npx -y firebase-tools@13 emulators:exec --only firestore --project demo-travacs `
   "npm --prefix rules-tests test"
 
-# Cloud Functions tests (10)
+# Storage Security Rules tests (5)
+npx -y firebase-tools@13 emulators:exec --only firestore,storage --project demo-travacs `
+  "npm --prefix rules-tests run test:storage"
+
+# Cloud Functions tests (63)
 npx -y firebase-tools@13 emulators:exec --only firestore --project demo-travacs `
   "npm --prefix functions test"
 ```
@@ -414,13 +437,17 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
 ---
 
 ## CI — `.github/workflows/ci.yml`
-Runs on every push + PR. Two jobs:
+Runs on every push + PR. Two test jobs plus a gated deploy:
 - **flutter-tests** — writes a stub `firebase_options.dart` (the real one is gitignored), then
   `flutter pub get` → `flutter analyze` → `flutter test`.
 - **backend-tests** — sets up **JDK 21** + latest `firebase-tools`, `npm ci`, then `emulators:exec`
-  for the rules (25) and functions (10) suites.
+  for the Firestore rules (41), Storage rules (5) and functions (63) suites.
+- **deploy** — runs **only on a push to `master`** (or an owner-triggered `workflow_dispatch`) after
+  both test jobs pass. Deploys `functions,firestore:rules,firestore:indexes,storage,hosting` to
+  **`travacs-dev` (production)** via the `FIREBASE_SERVICE_ACCOUNT` repo secret — pushing to
+  `master` is a production release.
 
-"Green" = both jobs pass. There's no `gh` CLI on the dev machine; check runs via the GitHub web UI or
+"Green" = both test jobs pass. There's no `gh` CLI on the dev machine; check runs via the GitHub web UI or
 the public Actions API.
 
 ---
