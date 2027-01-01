@@ -95,6 +95,12 @@ service cloud.firestore {
              == resource.data.get('agreementTypedName', '')
         && request.resource.data.get('agreementAcceptedAt', null)
              == resource.data.get('agreementAcceptedAt', null)
+        // Suspension and verification records are admin decisions. Without this
+        // a suspended account could simply delete its own `bannedUntil`.
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+             'bannedUntil', 'banReason', 'bannedBy', 'bannedAt',
+             'banLiftedAt', 'banLiftedBy', 'verifiedBy', 'verifiedAt'
+           ])
         && hasValidEmergencyContact(request.resource.data);
 
       allow delete: if false;
@@ -225,6 +231,13 @@ service cloud.firestore {
     match /tripLogs/{id} {
       allow read: if isAdmin();
       // Written only by Cloud Functions (Admin SDK).
+      allow write: if false;
+    }
+
+    // ---- auditLogs (admin activity log) ----------------------------------
+    match /auditLogs/{id} {
+      allow read: if isAdmin();
+      // Written only by the Cloud Functions triggers (Admin SDK).
       allow write: if false;
     }
 

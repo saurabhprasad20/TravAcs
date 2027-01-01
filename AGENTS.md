@@ -29,7 +29,7 @@
 1. Skim this file top-to-bottom, then [`docx/design_travacs.md`](docx/design_travacs.md) §0–§14.
 2. Regenerate the gitignored Firebase config (see [First-time setup](#a-first-time-setup-on-a-fresh-clone)) —
    the app **will not build** without `app/lib/firebase_options.dart`.
-3. `cd app; flutter pub get; flutter analyze; flutter test` — expect **125 passing tests**, analyzer clean.
+3. `cd app; flutter pub get; flutter analyze; flutter test` — expect **141 passing tests**, analyzer clean.
 4. Build + install on the connected phone (see [Build & run](#b-build--run-on-the-phone)).
 5. Before changing anything, read the [Golden Rules](#golden-rules-do-not-regress-these).
 
@@ -97,7 +97,7 @@ TravAcs/
 │   │       └── features/          # one folder per feature: auth, profile, requester, volunteer,
 │   │                              #   admin, shell, startup, shared (+ *_controller.dart)
 │   ├── android/                   # Gradle (Kotlin DSL); local.properties (gitignored) holds SDK paths
-│   └── test/                      # 125 offline tests (domain, repository, provider, widget flows,
+│   └── test/                      # 141 offline tests (domain, repository, provider, widget flows,
 │                                  #   error_mapper, accessibility, notification routing, trip_otp…)
 │
 ├── firebase/                      # backend (run firebase CLI from HERE — no .firebaserc)
@@ -109,9 +109,9 @@ TravAcs/
 │   ├── TESTING.md                 # how to run the emulator test suites
 │   ├── functions/                 # Cloud Functions (TypeScript, Node 22, firebase-functions v5)
 │   │   ├── src/index.ts           # all 22 functions (callables, Firestore trigger, scheduled, webhook)
-│   │   └── test/index.test.ts     # 63 functions tests (firebase-functions-test + emulator)
+│   │   └── test/index.test.ts     # 71 functions tests (firebase-functions-test + emulator)
 │   └── rules-tests/test/
-│       ├── firestore.test.js      # 41 Firestore rules tests (@firebase/rules-unit-testing)
+│       ├── firestore.test.js      # 43 Firestore rules tests (@firebase/rules-unit-testing)
 │       └── storage.test.js        # 5 Storage rules tests
 │
 └── docx/                          # documentation
@@ -194,6 +194,7 @@ uploadTravelReceipt/createRazorpayOrder/verifyRazorpayPayment/submitRating) · `
 | `profiles/{uid}` | client (editable) + functions (protected) | role, fullName, agreement acceptance, optional temporary-ban state, service area, ratings; **volunteer:** address?, verificationStatus; **requester:** homeLocationText? |
 | `requests/{id}` | client create; functions transition | requesterId, status, schedule, trip details, estimate/final total, payment-review status/timestamps, Razorpay payment state |
 | `requests/{id}/assignments/{volunteerId}` | **functions only** | contact pair, trip state/timing, service and travel compensation, optional expense claim/receipt path, payment state, ratings |
+| `auditLogs/{id}` | **functions only**, admin read | activity log: type, category, actor, subject, requestId, details (ids only, no names) |
 | `devices/{uid}/tokens/{token}` | client (self) | FCM tokens |
 | `ratings/{id}`, `trips/{id}` | (rules present; ratings are primarily stored on the assignment) | audit/future use |
 
@@ -237,6 +238,7 @@ TravAcser, who enters it, and `startTrip` records the flip). Scheduled functions
 | `setVerification` | onCall | **Admin-claim only**; approves/rejects a TravAcser; pushes the result. |
 | `logManualTrip` | onCall | **Admin-claim only**; logs a manually-booked (e.g. phone) trip into `tripLogs`. |
 | `deleteAccount` | onCall | Permanently deletes the signed-in account: anonymizes its assignments, removes devices + profile, deletes the Auth user. |
+| `auditRequestWrites` / `auditAssignmentWrites` / `auditProfileWrites` / `auditManualTrips` | Firestore triggers (`auditLog.ts`) | Append every trip, payment, account and admin event to `auditLogs` for the admin activity log. |
 
 ---
 
@@ -369,7 +371,7 @@ Useful: `flutter devices` (list connected devices), `& $adb devices` (raw adb li
 ```powershell
 cd C:\Users\sauprasad\travacs\TravAcs\app
 flutter analyze        # must be clean (no issues)
-flutter test           # 125 tests: domain, repository, provider, widget flows, error_mapper, accessibility, …
+flutter test           # 141 tests: domain, repository, provider, widget flows, error_mapper, accessibility, …
 flutter test --plain-name "substring"   # run only tests whose name matches
 flutter test test/domain_test.dart   # run a single file
 ```
@@ -381,7 +383,7 @@ $env:JAVA_HOME = "C:\Users\sauprasad\dev-tools\jdk17\jdk-17.0.19+10"
 $env:PATH      = "$env:JAVA_HOME\bin;$env:PATH"
 cd C:\Users\sauprasad\travacs\TravAcs\firebase
 
-# Firestore Security Rules tests (41)
+# Firestore Security Rules tests (43)
 npx -y firebase-tools@13 emulators:exec --only firestore --project demo-travacs `
   "npm --prefix rules-tests test"
 
@@ -434,6 +436,36 @@ Commit messages end with a trailer:
 Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
 ```
 
+### H. Local development with emulators (no access to `travacs-dev` needed)
+Runs the app against the Firebase Emulator Suite under the demo project `demo-travacs`, so nothing
+reaches the live project. Needs Flutter 3.29.3 (same as CI), JDK 21 and `firebase-tools@15`
+(v16 and later require JDK 25).
+
+**One-time setup** (all three files are gitignored):
+- `app/lib/firebase_options.dart` and `app/android/app/google-services.json`: stubs whose project ID
+  is `demo-travacs`. The JSON must list the package `com.travacs.travacs.dev`.
+- `firebase/functions/.secret.local`: dummy values for `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and
+  `RAZORPAY_WEBHOOK_SECRET`. Never put live keys here.
+- Add `travacs.devBuild=true` to `app/android/local.properties`. Debug builds then install as
+  "TravAcs Dev" (`com.travacs.travacs.dev`) next to the release app.
+
+```powershell
+# 1) Backend, from firebase/ (leave it running; UI at http://127.0.0.1:4000)
+npm --prefix functions run build
+firebase emulators:start --only auth,firestore,functions,storage --project demo-travacs
+
+# 2) Let the phone reach the emulators (repeat after every reconnect)
+foreach ($p in 9099, 8080, 5001, 9199) { adb reverse tcp:$p tcp:$p }
+
+# 3) App, from app/
+flutter run --dart-define=FIREBASE_EMULATOR_HOST=127.0.0.1
+```
+- **Sign in** with any valid number. No SMS is sent: the code is printed in the emulator terminal.
+- **Approve a TravAcser / make an admin:** in the emulator UI, edit `verificationStatus` on the
+  profile, or set the custom claim `{"admin": true}` on the user and sign in again.
+- **Not covered:** push delivery (FCM has no emulator), real Razorpay payments, and the scheduled
+  functions (they need the Pub/Sub emulator).
+
 ---
 
 ## CI — `.github/workflows/ci.yml`
@@ -441,7 +473,7 @@ Runs on every push + PR. Two test jobs plus a gated deploy:
 - **flutter-tests** — writes a stub `firebase_options.dart` (the real one is gitignored), then
   `flutter pub get` → `flutter analyze` → `flutter test`.
 - **backend-tests** — sets up **JDK 21** + latest `firebase-tools`, `npm ci`, then `emulators:exec`
-  for the Firestore rules (41), Storage rules (5) and functions (63) suites.
+  for the Firestore rules (43), Storage rules (5) and functions (71) suites.
 - **deploy** — runs **only on a push to `master`** (or an owner-triggered `workflow_dispatch`) after
   both test jobs pass. Deploys `functions,firestore:rules,firestore:indexes,storage,hosting` to
   **`travacs-dev` (production)** via the `FIREBASE_SERVICE_ACCOUNT` repo secret — pushing to

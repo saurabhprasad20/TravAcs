@@ -101,11 +101,12 @@ Routes: `/splash`, `/auth/phone`, `/auth/otp?phone=…`, `/complete-profile`, `/
 ## 5. Firestore data model (collections & key fields)
 | Path | Written by | Key fields |
 |---|---|---|
-| `profiles/{uid}` | client (editable) + functions (protected) | identity/service fields, ratings, immutable `agreementRole`, `agreementVersion`, `agreementTypedName`, `agreementAcceptedAt`; optional server-managed `bannedUntil`, `banReason`, `bannedBy`, `bannedAt`, `banLiftedAt` |
+| `profiles/{uid}` | client (editable) + functions (protected) | identity/service fields, ratings, immutable `agreementRole`, `agreementVersion`, `agreementTypedName`, `agreementAcceptedAt`; optional server-managed `bannedUntil`, `banReason`, `bannedBy`, `bannedAt`, `banLiftedAt`, `banLiftedBy` |
 | `requests/{id}` | client `create`; requester may only `cancel`; all else functions | trip/schedule fields, estimate/final total, `paymentReviewStatus`, `paymentReviewStartedAt`, `paymentReviewEndsAt`, `paymentReviewFinalizedAt`, `paymentReviewFinalizedBy`, payment and Razorpay state |
 | `requests/{id}/assignments/{volunteerId}` | **functions only** | contact/trip fields, service/travel compensation, `additionalTravelCostClaimedInr`, `receiptStoragePath`, `expenseClaimStatus`, expense review timestamps/admin, payment state, ratings |
 | `devices/{uid}/tokens/{token}` | client (self) | `platform`, `updatedAt` (FCM tokens) |
-| `tripLogs/{id}` | functions only (`logManualTrip`) | admin telemetry (manual + future app trips) |
+| `tripLogs/{id}` | functions only (`logManualTrip`) | trips booked outside the app; shown under Past trips → "Logged manually" |
+| `auditLogs/{id}` | functions only (audit triggers) | admin activity log: `type`, `category` (trips/payments/accounts), `actorRole` (requester/volunteer/admin/system), `actorId`, `subjectId`, `requestId`, `participants[]`, `details`, `at`. **Ids only, never names or phone numbers** |
 | `trips/{id}`, `ratings/{id}` | functions only | rules present; ratings actually live on the assignment |
 
 > **No SMS trip-start OTP / `secrets` subcollection.** Trip start uses a deterministic **offline
@@ -163,6 +164,10 @@ Routes: `/splash`, `/auth/phone`, `/auth/otp?phone=…`, `/complete-profile`, `/
 | `myPendingDuesProvider` | Provider | requester's completed trips with a trip-level bill (`tripAmountInr>0`) that are unpaid; blocks new request creation (legacy no-total trips excluded) |
 | `activeTripsProvider` | Provider&lt;AsyncValue&gt; | admin: **active (`started`) + upcoming (future `scheduledStartAt`) only** — past-dated not-started trips are filtered out (clock-driven) so history/stale leftovers don't show |
 | `pendingVolunteersProvider` | StreamProvider | admin: volunteers awaiting verification |
+| `pastTripsProvider`, `manualTripsProvider` | StreamProvider.autoDispose.family | admin: finished trips by outcome/period, and manually logged trips; paged by raising `limit` |
+| `adminTripProvider`, `tripLogProvider` | StreamProvider.autoDispose.family<_,requestId> | admin: one trip, and its log (oldest first) |
+| `auditLogProvider` | StreamProvider.autoDispose.family | admin: activity log by filter or by account (newest first) |
+| `adminAccountsByIdProvider` | Provider | admin: account id → profile, to show names in the log |
 | `functionsProvider` | Provider | `FirebaseFunctions.instanceFor(region:'asia-south2')` |
 | `shellTabIndexProvider` | NotifierProvider<int> | selected shell tab; `requesterMyRequestsTabIndex=1` |
 
@@ -292,6 +297,7 @@ Shared helpers: `billedHours`, `pairServingCount`, `istDateKey` (IST day, UTC+5:
 | **expireRescheduleConfirmations** | scheduled every 2 min | For assignments `rescheduleStatus=='pending'` past `rescheduleDeadlineAt`: cancel the slot (`expired`), decrement count, reopen; push both (`reschedule_expired`). |
 | **widenGenderRequests** | scheduled every 2 min | For `genderRestricted==true && genderWidened==false` past `genderWidenAt`: set `genderWidened:true`, fan out to different-gender TravAcsers in the city (`new_request`), push requester (`gender_widened`). |
 | **finalizeExpiredPaymentReviews** | scheduled every 5 min | Changes still-pending completed reviews to `ready` after `paymentReviewEndsAt`. |
+| **auditRequestWrites**, **auditAssignmentWrites**, **auditProfileWrites**, **auditManualTrips** (`auditLog.ts`) | Firestore triggers | Compare each document before/after and append what happened to `auditLogs`. Entry ids derive from the event id, so a retried trigger can't duplicate an entry. Nothing is logged for changes made before these were deployed. `deleteAccountData` also clears suspension/rejection reasons about the deleted account from the log. |
 
 ---
 
@@ -301,7 +307,8 @@ Helpers: `isSignedIn`, `isAdmin` (`token.admin==true`), `profileData(uid)`, `isA
 - **profiles/{uid}:** read self or admin. Create self only; `role∈{requester,volunteer}`,
   `ratingAvg==0`, `ratingCount==0`, volunteer must start `verificationStatus=='pending'`, and matching
   versioned agreement role/name/server timestamp are required. Updates cannot alter protected
-  identity, rating, verification, agreement, or server-managed ban fields. No delete.
+  identity, rating, verification (incl. `verifiedBy/At`), agreement, or server-managed ban fields
+  (incl. `bannedUntil`, so a suspended account can't lift its own suspension). No delete.
 - **requests/{id}:** read if requester, or its volunteer, or admin, or (`broadcast` +
   approved-volunteer + same city + gender backstop `genderRestricted==false || genderWidened==true ||
   requesterGender==my gender`). Create: `requesterId==uid`, `status∈{draft,broadcast}`,
@@ -315,7 +322,7 @@ Helpers: `isSignedIn`, `isAdmin` (`token.admin==true`), `profileData(uid)`, `isA
   collection-group read gated on `resource.data.volunteerId==uid` **or** `resource.data.requesterId==uid`
   (fields, not doc id) — so a TravAcser lists their own trips and a requester lists their own trips'
   assignments (used for the pending-dues check). **Writes: false** (functions only).
-- **trips / ratings:** read by parties/admin; writes false. **tripLogs:** admin read; writes false.
+- **trips / ratings:** read by parties/admin; writes false. **tripLogs / auditLogs:** admin read; writes false.
 - **devices/{uid}/tokens/{token}:** read+write self.
 
 ---
@@ -436,12 +443,16 @@ requests: `status+createdAt↓`, `status+serviceCity+createdAt↓`, `requesterId
   tabs: requester {Request, My Requests, History, Profile}; volunteer {Available, My Trips, History,
   Profile}. `IndexedStack` + `NavigationBar`; tab change unfocuses + `shellTabIndexProvider.set` +
   announce. AppBar + `AppMenuDrawer`.
-- **AdminScreen:** `TabController(5)` — Verifications (`pendingVolunteersProvider`, `_PendingCard`
+- **AdminScreen:** one tab per `AdminTab` value (8) — **Overview** (counts that link to their tab + the
+  5 latest log entries), Verifications (`pendingVolunteersProvider`, `_PendingCard`
   Approve/Reject; Reject opens optional-reason dialog), **Active trips** (`activeTripsProvider`:
-  started + upcoming + ≤2 h-overdue; each row is **tappable → a scrollable `_AdminTripDetailScreen`**
-  with the trip fields + assigned TravAcsers), **Billing review** (claims, receipt viewing,
+  started + upcoming + ≤2 h-overdue), **Past trips** (completed/cancelled/payment-pending or manually
+  logged, by period, 30 at a time; search covers the loaded rows only and says so), **Activity log**
+  (by category, admin actions or automatic actions, grouped by day). Every trip row and trip log entry
+  opens the live **`AdminTripDetailScreen`** (trip, payment, each TravAcser's times/amount/claim/
+  ratings, trip log). **Billing review** (claims, receipt viewing,
   compensation adjustment, early finalization), **Moderation** (account search, temporary suspension
-  with reason/duration, immediate restoration), **Manual entry** (`logManualTrip`; mirrors the request
+  with reason/duration, immediate restoration, "View account activity"), **Manual entry** (`logManualTrip`; mirrors the request
   form — travellers, TravAcsers, gender pref, date picker, time picker, duration slider, meeting
   point, destination, live estimate — **plus a required "TravAcser names (one or more)" field**; the
   server validates/normalizes the structured fields). Drawer = `AppMenuDrawer`.
@@ -491,9 +502,9 @@ codes/`toString()`/stack live only in `debugDetail`. `mapErrorToFailure()` maps 
 ---
 
 ## 17. Regression safety net (tests)
-Run: `cd app; flutter analyze; flutter test` (**101 tests**) and, from `firebase/`, the emulator suites
+Run: `cd app; flutter analyze; flutter test` (**141 tests**) and, from `firebase/`, the emulator suites
 (`npx -y firebase-tools@13 emulators:exec --only firestore --project demo-travacs "npm --prefix
-functions test"` = **54 functions tests**; `… "npm --prefix rules-tests test"` = **39 rules tests**).
+functions test"` = **71 functions tests**; `… "npm --prefix rules-tests test"` = **43 rules tests**).
 
 | Suite | Guards |
 |---|---|
@@ -501,6 +512,7 @@ functions test"` = **54 functions tests**; `… "npm --prefix rules-tests test"`
 | `app/test/provider_test.dart` | `availableRequestsProvider` filtering incl. gender feed hiding; **`myPendingDuesProvider`** (unpaid-with-bill blocks, paid/legacy don't) |
 | `app/test/repository_test.dart` | create writes `estimatedAmountInr==520`, error→Failure mapping, callable wiring |
 | `app/test/accessibility_test.dart` | `meetsGuideline` (tap-target/labeled/contrast) + semantic labels — **`RequestCard` MergeSemantics is guarded here; do not remove it** |
+| `app/test/admin_panel_test.dart` | admin history/log queries, trip detail, log entry labels, and **readable contrast on every admin tab in light + dark** via `contrast_checker.dart` (Flutter's `textContrastGuideline` skips text whose semantics label differs, e.g. tabs) |
 | `app/test/my_requests_flow_test.dart` | compact list → detail navigation; per-TravAcser start-code labels |
 | `app/test/active_trip_call_test.dart` | normalized `tel:` launch, copy fallback, accessibility guidelines, and both User→TravAcser and TravAcser→User active-trip flows |
 | `app/test/new_request_gate_test.dart` | New Request wizard blocked while a trip is in progress / payment pending; loader while requests load; duration slider present |
@@ -510,8 +522,8 @@ functions test"` = **54 functions tests**; `… "npm --prefix rules-tests test"`
 | `app/test/error_mapper_test.dart` | no raw text leaks; code→Failure mapping |
 | `app/test/trip_otp_test.dart` | deterministic start-code |
 | `app/test/menu_test.dart`, `messaging_repository_test.dart`, `widget_test.dart` | drawer, FCM token register/unregister, smoke |
-| `firebase/functions/test/index.test.ts` (58) | lifecycle/billing guards, payment-review readiness and compensation adjustment, actual Razorpay totals/reuse, webhook reconciliation, ratings, suspension enforcement, scheduled maintenance, admin gates, and E2E scenario walk |
-| `firebase/rules-tests/test/firestore.test.js` (39) | default-deny, function-only writes, region + gender read-gating, requester collection-group read, cancel-before-accept, **create field-allowlist (forged payment fields)**, **create requires a future `scheduledStartAt` timestamp (past rejected)**, **cancel affectedKeys**, **gender immutable on profile update**, **gender-constrained available-requests listing authorizable** |
+| `firebase/functions/test/index.test.ts` (71) | activity log entries, lifecycle/billing guards, payment-review readiness and compensation adjustment, actual Razorpay totals/reuse, webhook reconciliation, ratings, suspension enforcement, scheduled maintenance, admin gates, and E2E scenario walk |
+| `firebase/rules-tests/test/firestore.test.js` (43) | default-deny, **suspended users can't lift their own ban**, admin-only `auditLogs`, function-only writes, region + gender read-gating, requester collection-group read, cancel-before-accept, **create field-allowlist (forged payment fields)**, **create requires a future `scheduledStartAt` timestamp (past rejected)**, **cancel affectedKeys**, **gender immutable on profile update**, **gender-constrained available-requests listing authorizable** |
 | `firebase/rules-tests/test/storage.test.js` (5) | receipt owner upload/read/delete before submission, submitted-receipt immutability, other-user denial, admin read-only access, content-type and 5 MB limit |
 
 ---

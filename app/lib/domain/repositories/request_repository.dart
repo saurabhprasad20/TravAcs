@@ -8,6 +8,19 @@ import '../entities/enums.dart';
 import '../entities/razorpay_order.dart';
 import '../entities/request.dart';
 
+/// Which finished trips the admin history shows.
+enum PastTripFilter {
+  all('All past trips'),
+  completed('Completed'),
+  unpaid('Completed, payment pending'),
+  cancelled('Cancelled');
+
+  const PastTripFilter(this.label);
+  final String label;
+}
+
+typedef PastTripsPage = ({List<Request> trips, bool hasMore});
+
 /// Assistance-request data access (design §5–§6). Matching is region-scoped on
 /// the city; status transitions beyond create/cancel are handled in M4+.
 abstract interface class RequestRepository {
@@ -44,6 +57,18 @@ abstract interface class RequestRepository {
   /// soonest first — for the admin monitoring dashboard. Rules restrict this to
   /// admins.
   Stream<List<Request>> watchActiveTrips();
+
+  /// Finished trips across the platform, latest scheduled first (admin only).
+  /// Returns at most [limit]; `hasMore` says whether older ones exist. [from]
+  /// keeps only trips scheduled at or after that time.
+  Stream<PastTripsPage> watchPastTrips({
+    required PastTripFilter filter,
+    DateTime? from,
+    required int limit,
+  });
+
+  /// One trip by id, or null if it doesn't exist (admin only).
+  Stream<Request?> watchTrip(String requestId);
 
   /// Completed trips whose final payment amount is in the review window.
   Stream<List<Request>> watchPaymentReviews();

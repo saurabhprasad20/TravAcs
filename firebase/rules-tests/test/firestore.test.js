@@ -31,6 +31,7 @@ const {
   or,
   and,
   serverTimestamp,
+  Timestamp,
   setLogLevel,
 } = require("firebase/firestore");
 
@@ -239,6 +240,23 @@ describe("profiles", () => {
     await assertFails(updateDoc(doc(v, "profiles/v"), { gender: "female" }));
     // an unrelated editable field still works (gender unchanged)
     await assertSucceeds(updateDoc(doc(v, "profiles/v"), { fullName: "Renamed" }));
+  });
+
+  it("a suspended account cannot lift, shorten or forge its own suspension", async () => {
+    const until = Timestamp.fromMillis(Date.now() + 86400000);
+    await seed(async (db) => {
+      await setDoc(
+        doc(db, "profiles/alice"),
+        profile("requester", { bannedUntil: until, banReason: "Abuse", bannedBy: "root" })
+      );
+    });
+    const alice = testEnv.authenticatedContext("alice").firestore();
+    const mine = doc(alice, "profiles/alice");
+    await assertFails(updateDoc(mine, { bannedUntil: deleteField() }));
+    await assertFails(updateDoc(mine, { bannedUntil: Timestamp.fromMillis(1) }));
+    await assertFails(updateDoc(mine, { banReason: "Nothing" }));
+    await assertFails(updateDoc(mine, { bannedBy: "someone-else" }));
+    await assertFails(updateDoc(mine, { verifiedBy: "someone-else" }));
   });
 
   it("profiles cannot be deleted", async () => {
@@ -559,4 +577,19 @@ describe("ratings and devices", () => {
 it("the rules file is non-empty", () => {
   const rules = readFileSync(path.resolve(__dirname, "../../firestore.rules"), "utf8");
   assert.ok(rules.includes("isApprovedVolunteer"));
+});
+
+describe("auditLogs", () => {
+  it("only admins can read the activity log, and no client can write it", async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, "auditLogs/e1"), { type: "trip_requested", participants: ["alice"] });
+    });
+    const admin = testEnv.authenticatedContext("root", { admin: true }).firestore();
+    const alice = testEnv.authenticatedContext("alice").firestore();
+    await assertSucceeds(getDocs(collection(admin, "auditLogs")));
+    await assertFails(getDoc(doc(alice, "auditLogs/e1")));
+    await assertFails(setDoc(doc(alice, "auditLogs/e2"), { type: "forged" }));
+    await assertFails(setDoc(doc(admin, "auditLogs/e2"), { type: "forged" }));
+    await assertFails(deleteDoc(doc(admin, "auditLogs/e1")));
+  });
 });

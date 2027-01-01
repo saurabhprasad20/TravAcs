@@ -13,6 +13,7 @@ const fft = functionsTest({projectId: "demo-travacs"});
 
 import {getFirestore, Timestamp} from "firebase-admin/firestore";
 import * as fns from "../src/index";
+import {assignmentEvents, profileEvents, requestEvents} from "../src/auditLog";
 
 const db = getFirestore();
 
@@ -1378,5 +1379,133 @@ describe("SCENARIO E2E (ft1.txt #8-#11): 2 TravAcsers, 1 serves, 1 no-show, 1 co
     const alice = (await db.doc("profiles/alice").get()).data()!;
     assert.equal(alice.ratingAvg, 4); // Ravi's 4★ of the User
     assert.equal(alice.ratingCount, 1);
+  });
+});
+
+describe("activity log", () => {
+  const types = (events: {type: string}[]) => events.map((e) => e.type);
+  const t = (n: number) => Timestamp.fromMillis(n);
+
+  // Runs a real function against the emulator, then feeds the resulting
+  // before/after documents to the log rules, so the log is checked against the
+  // writes the functions actually make.
+  async function change(path: string, action: () => Promise<unknown>) {
+    const before = (await db.doc(path).get()).data();
+    await action();
+    return [before, (await db.doc(path).get()).data()] as const;
+  }
+
+  it("logs a new trip, and nothing for a write that changes nothing relevant", () => {
+    const trip = {requesterId: "alice", status: "broadcast"};
+    const [created] = requestEvents(undefined, trip);
+    assert.equal(created.type, "trip_requested");
+    assert.equal(created.actorId, "alice");
+    assert.deepEqual(requestEvents(trip, {...trip, acceptedCount: 1}), []);
+  });
+
+  it("tells a TravAcser cancelling apart from the User cancelling", async () => {
+    await approvedVolunteer("vol");
+    await broadcastRequest("r1");
+    const slot = "requests/r1/assignments/vol";
+
+    let [b, a] = await change(slot, () => acceptRequest(call({requestId: "r1"}, "vol")));
+    assert.deepEqual(types(assignmentEvents("vol", b, a)), ["travacser_accepted"]);
+
+    [b, a] = await change(slot, () => cancelTrip(call({requestId: "r1"}, "vol")));
+    const [cancelled] = assignmentEvents("vol", b, a);
+    assert.equal(cancelled.type, "travacser_cancelled");
+    assert.equal(cancelled.actorId, "vol");
+
+    // Accept again, then the User cancels: one entry, on the trip.
+    [b, a] = await change(slot, () => acceptRequest(call({requestId: "r1"}, "vol")));
+    assert.deepEqual(types(assignmentEvents("vol", b, a)), ["travacser_accepted"]);
+    const tripBefore = (await db.doc("requests/r1").get()).data();
+    [b, a] = await change(slot, () => cancelTrip(call({requestId: "r1"}, "alice")));
+    assert.deepEqual(assignmentEvents("vol", b, a), []);
+    const [trip] = requestEvents(tripBefore, (await db.doc("requests/r1").get()).data());
+    assert.equal(trip.type, "trip_cancelled");
+    assert.equal(trip.actorId, "alice");
+  });
+
+  it("records who ended the trip and the total", async () => {
+    await approvedVolunteer("vol");
+    await broadcastRequest("r1", {status: "started", scheduledStartAt: t(Date.now() - HOUR)});
+    await db.doc("requests/r1/assignments/vol").set({
+      volunteerId: "vol", requesterId: "alice", tripStatus: "started", startedAt: t(Date.now() - HOUR),
+    });
+    const [b, a] = await change("requests/r1", () =>
+      completeTrip(call({requestId: "r1", volunteerId: "vol"}, "vol")));
+    const [done] = requestEvents(b, a);
+    assert.equal(done.type, "trip_completed");
+    assert.equal(done.actorId, "vol");
+    assert.equal(done.details?.amountInr, 249);
+  });
+
+  it("separates automatic outcomes from personal ones", () => {
+    const open = {requesterId: "alice", status: "broadcast", paymentReviewStatus: "pending"};
+    const auto = requestEvents(open, {...open, status: "cancelled", cancelReason: "no_travacser"});
+    assert.deepEqual([auto[0].type, auto[0].actorRole], ["trip_auto_cancelled", "system"]);
+    const bySystem = requestEvents(open, {...open, paymentReviewStatus: "ready"});
+    assert.equal(bySystem[0].actorRole, "system");
+    const byAdmin = requestEvents(
+      open, {...open, paymentReviewStatus: "ready", paymentReviewFinalizedBy: "root"});
+    assert.deepEqual([byAdmin[0].actorRole, byAdmin[0].actorId], ["admin", "root"]);
+    const slot = {tripStatus: "assigned", rescheduleStatus: "pending"};
+    const expired = assignmentEvents("vol", slot, {tripStatus: "cancelled", rescheduleStatus: "expired"});
+    assert.deepEqual([expired[0].type, expired[0].actorRole], ["reschedule_expired", "system"]);
+  });
+
+  it("logs verification, suspension and its lifting with the acting admin", async () => {
+    await db.doc("profiles/vol").set({role: "volunteer", verificationStatus: "pending", isActive: true});
+    const admin = {admin: true};
+    let [b, a] = await change("profiles/vol", () =>
+      setVerification(call({uid: "vol", decision: "approved"}, "root", admin)));
+    let [e] = profileEvents("vol", b, a);
+    assert.deepEqual([e.type, e.actorId, e.subjectId], ["verification_approved", "root", "vol"]);
+
+    [b, a] = await change("profiles/vol", () => setAccountBan(
+      call({uid: "vol", bannedUntilMs: Date.now() + HOUR, reason: "No-show"}, "root", admin)));
+    [e] = profileEvents("vol", b, a);
+    assert.deepEqual([e.type, e.actorId, e.details?.reason], ["account_suspended", "root", "No-show"]);
+
+    [b, a] = await change("profiles/vol", () => setAccountBan(call({uid: "vol"}, "root2", admin)));
+    [e] = profileEvents("vol", b, a);
+    assert.deepEqual([e.type, e.actorId], ["suspension_lifted", "root2"]);
+  });
+
+  it("logs profile edits by field name only, never the values", () => {
+    const [e] = profileEvents(
+      "alice", {role: "requester", phone: "+911"}, {role: "requester", phone: "+912"});
+    assert.equal(e.type, "profile_updated");
+    assert.deepEqual(e.details, {fields: "phone"});
+  });
+
+  it("writes an entry once even when the event is delivered twice", async () => {
+    const trip = {requesterId: "alice", status: "broadcast"};
+    const event = {
+      id: "evt/1",
+      time: "2027-01-01T10:00:00.000Z",
+      params: {id: "r1"},
+      data: {before: {data: () => undefined}, after: {data: () => trip}},
+    };
+    await fns.auditRequestWrites.run(event as any);
+    await fns.auditRequestWrites.run(event as any);
+    const logs = await db.collection("auditLogs").get();
+    assert.equal(logs.size, 1);
+    const entry = logs.docs[0].data();
+    assert.equal(entry.requestId, "r1");
+    assert.deepEqual(entry.participants, ["alice"]);
+    assert.equal(entry.at.toMillis(), Date.parse(event.time));
+  });
+
+  it("removes reasons from the log when the account is deleted", async () => {
+    await db.doc("profiles/bob").set({role: "requester", fullName: "Bob"});
+    await db.doc("auditLogs/e1").set({
+      type: "account_suspended", subjectId: "bob", details: {reason: "Shouted at Ravi"},
+    });
+    await fns.deleteAccountData("bob", async () => undefined);
+    const entry = (await db.doc("auditLogs/e1").get()).data()!;
+    assert.equal(entry.details.reason, null);
+    assert.equal(entry.type, "account_suspended");
   });
 });

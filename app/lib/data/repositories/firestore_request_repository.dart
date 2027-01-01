@@ -162,6 +162,63 @@ class FirestoreRequestRepository implements RequestRepository {
   }
 
   @override
+  Stream<PastTripsPage> watchPastTrips({
+    required PastTripFilter filter,
+    DateTime? from,
+    required int limit,
+  }) {
+    final completed = RequestStatus.completed.wireValue;
+    var query = switch (filter) {
+      PastTripFilter.all => _requests.where(
+        'status',
+        whereIn: [
+          completed,
+          RequestStatus.closed.wireValue,
+          RequestStatus.cancelled.wireValue,
+        ],
+      ),
+      PastTripFilter.completed => _requests.where(
+        'status',
+        isEqualTo: completed,
+      ),
+      PastTripFilter.unpaid => _requests
+          .where('status', isEqualTo: completed)
+          .where('paymentStatus', isEqualTo: PaymentStatus.pending.wireValue),
+      PastTripFilter.cancelled => _requests.where(
+        'status',
+        isEqualTo: RequestStatus.cancelled.wireValue,
+      ),
+    };
+    if (from != null) {
+      query = query.where(
+        'scheduledStartAt',
+        isGreaterThanOrEqualTo: Timestamp.fromDate(from),
+      );
+    }
+    // One extra document tells us whether there is another page.
+    return query
+        .orderBy('scheduledStartAt', descending: true)
+        .limit(limit + 1)
+        .snapshots()
+        .map(
+          (snap) => (
+            trips:
+                snap.docs
+                    .take(limit)
+                    .map(_toRequest)
+                    .whereType<Request>()
+                    .toList(),
+            hasMore: snap.docs.length > limit,
+          ),
+        )
+        .mapErrorToFailure();
+  }
+
+  @override
+  Stream<Request?> watchTrip(String requestId) =>
+      _requests.doc(requestId).snapshots().map(_toRequest).mapErrorToFailure();
+
+  @override
   Stream<List<Request>> watchPaymentReviews() {
     return _requests
         .where('paymentReviewStatus', isEqualTo: 'pending')
@@ -436,8 +493,9 @@ class FirestoreRequestRepository implements RequestRepository {
     return null;
   }
 
-  Request? _toRequest(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+  Request? _toRequest(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data();
+    if (d == null) return null;
     final city = City.fromWire(d['serviceCity'] as String?);
     final state = Region.fromWireOrNull(d['serviceArea'] as String?);
     final scheduled = (d['scheduledDate'] as Timestamp?)?.toDate();
@@ -476,6 +534,8 @@ class FirestoreRequestRepository implements RequestRepository {
       requesterPaidAt: (d['requesterPaidAt'] as Timestamp?)?.toDate(),
       paymentReviewStatus: d['paymentReviewStatus'] as String?,
       paymentReviewEndsAt: (d['paymentReviewEndsAt'] as Timestamp?)?.toDate(),
+      cancelReason: d['cancelReason'] as String?,
+      razorpayPaymentId: d['razorpayPaymentId'] as String?,
     );
   }
 }

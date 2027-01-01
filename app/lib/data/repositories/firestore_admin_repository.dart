@@ -5,6 +5,7 @@ import 'package:fpdart/fpdart.dart';
 import '../../core/error/firebase_error_mapper.dart';
 import '../../core/error/result.dart';
 import '../../core/error/stream_error.dart';
+import '../../domain/entities/audit_log_entry.dart';
 import '../../domain/entities/city.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/pending_volunteer.dart';
@@ -41,6 +42,95 @@ class FirestoreAdminRepository implements AdminRepository {
       );
       return profiles;
     }).mapErrorToFailure();
+  }
+
+  @override
+  Stream<AuditLogPage> watchAuditLog({
+    AuditLogFilter filter = AuditLogFilter.all,
+    String? accountId,
+    required int limit,
+  }) {
+    final logs = _db.collection('auditLogs');
+    final Query<Map<String, dynamic>> query =
+        accountId != null
+            ? logs.where('participants', arrayContains: accountId)
+            : switch (filter) {
+              AuditLogFilter.all => logs,
+              AuditLogFilter.trips ||
+              AuditLogFilter.payments ||
+              AuditLogFilter.accounts => logs.where(
+                'category',
+                isEqualTo: filter.name,
+              ),
+              AuditLogFilter.adminActions => logs.where(
+                'actorRole',
+                isEqualTo: 'admin',
+              ),
+              AuditLogFilter.automatic => logs.where(
+                'actorRole',
+                isEqualTo: 'system',
+              ),
+            };
+    return query
+        .orderBy('at', descending: true)
+        .limit(limit + 1)
+        .snapshots()
+        .map(
+          (snap) => (
+            entries:
+                snap.docs
+                    .take(limit)
+                    .map(_toLogEntry)
+                    .whereType<AuditLogEntry>()
+                    .toList(),
+            hasMore: snap.docs.length > limit,
+          ),
+        )
+        .mapErrorToFailure();
+  }
+
+  @override
+  Stream<List<AuditLogEntry>> watchTripLog(String requestId) {
+    return _db
+        .collection('auditLogs')
+        .where('requestId', isEqualTo: requestId)
+        .orderBy('at')
+        .snapshots()
+        .map(
+          (snap) =>
+              snap.docs.map(_toLogEntry).whereType<AuditLogEntry>().toList(),
+        )
+        .mapErrorToFailure();
+  }
+
+  @override
+  Stream<ManualTripsPage> watchManualTrips({
+    DateTime? from,
+    required int limit,
+  }) {
+    Query<Map<String, dynamic>> query = _db.collection('tripLogs');
+    if (from != null) {
+      query = query.where(
+        'tripDate',
+        isGreaterThanOrEqualTo: Timestamp.fromDate(from),
+      );
+    }
+    return query
+        .orderBy('tripDate', descending: true)
+        .limit(limit + 1)
+        .snapshots()
+        .map(
+          (snap) => (
+            trips:
+                snap.docs
+                    .take(limit)
+                    .map(_toManualTrip)
+                    .whereType<ManualTrip>()
+                    .toList(),
+            hasMore: snap.docs.length > limit,
+          ),
+        )
+        .mapErrorToFailure();
   }
 
   @override
@@ -143,6 +233,57 @@ class FirestoreAdminRepository implements AdminRepository {
     } catch (e) {
       return failure(mapFirebaseError(e));
     }
+  }
+
+  AuditLogEntry? _toLogEntry(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data();
+    final at = (d['at'] as Timestamp?)?.toDate();
+    if (at == null) return null;
+    final role = d['actorRole'] as String?;
+    final details = (d['details'] as Map?) ?? const {};
+    return AuditLogEntry(
+      id: doc.id,
+      type: (d['type'] as String?) ?? '',
+      at: at,
+      actorRole:
+          role == null || role == 'system' ? null : UserRole.fromWire(role),
+      actorId: d['actorId'] as String?,
+      subjectId: d['subjectId'] as String?,
+      requestId: d['requestId'] as String?,
+      details: {
+        for (final e in details.entries)
+          e.key.toString():
+              e.value is Timestamp
+                  ? (e.value as Timestamp).toDate()
+                  : e.value as Object?,
+      },
+    );
+  }
+
+  ManualTrip? _toManualTrip(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data();
+    final tripDate = (d['tripDate'] as Timestamp?)?.toDate();
+    if (tripDate == null) return null;
+    final gender = d['genderPreference'] as String?;
+    return ManualTrip(
+      id: doc.id,
+      userDetails: (d['userDetails'] as String?) ?? '',
+      // Older entries used `travAcserDetails`.
+      travAcserNames:
+          (d['travAcserNames'] ?? d['travAcserDetails'] ?? '') as String,
+      tripDate: tripDate,
+      startTime: d['startTime'] as String?,
+      numTravellers: (d['numTravellers'] as num?)?.toInt(),
+      numTravAcsers: (d['numTravAcsers'] as num?)?.toInt(),
+      genderPreference:
+          gender == null ? null : GenderPreference.fromWire(gender),
+      expectedDurationMinutes: (d['expectedDurationMinutes'] as num?)?.toInt(),
+      meetingPoint: d['meetingPoint'] as String?,
+      destination: d['destination'] as String?,
+      estimatedAmountInr: (d['estimatedAmountInr'] as num?)?.toInt(),
+      note: d['note'] as String?,
+      createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
+    );
   }
 
   PendingVolunteer _toPending(QueryDocumentSnapshot<Map<String, dynamic>> doc) {

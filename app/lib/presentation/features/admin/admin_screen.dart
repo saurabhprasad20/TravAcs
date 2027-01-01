@@ -1,56 +1,74 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:intl/intl.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/accessibility/announce.dart';
 import '../../../core/config/constants.dart';
 import '../../../core/error/failure.dart';
-import '../../../core/util/scheduled_time.dart';
 import '../../../domain/entities/enums.dart';
 import '../../../domain/entities/assignment.dart';
 import '../../../domain/entities/pending_volunteer.dart';
 import '../../../domain/entities/profile.dart';
 import '../../../domain/entities/request.dart';
 import '../../providers/admin_providers.dart';
-import '../../providers/core_providers.dart';
 import '../../providers/request_providers.dart';
 import '../menu/app_menu_drawer.dart';
+import 'activity_log.dart';
+import 'admin_common.dart';
 import 'admin_controller.dart';
+import 'overview_tab.dart';
+import 'past_trips_tab.dart';
 
-/// In-app admin panel. Tab 1 approves/rejects pending TravAcsers; Tab 2 is a
-/// live monitoring dashboard of all active trips (admin claim only).
-class AdminScreen extends ConsumerWidget {
+/// The admin panel's tabs, in display order.
+enum AdminTab {
+  overview('Overview'),
+  verifications('Verifications'),
+  activeTrips('Active trips'),
+  pastTrips('Past trips'),
+  activity('Activity log'),
+  billing('Billing review'),
+  moderation('Moderation'),
+  manualEntry('Manual entry');
+
+  const AdminTab(this.label);
+  final String label;
+}
+
+/// In-app admin panel (admin claim only): what needs attention, live and past
+/// trips, the activity log, billing, moderation and manual trip entry.
+class AdminScreen extends StatelessWidget {
   const AdminScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 5,
+      length: AdminTab.values.length,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Admin'),
-          bottom: const TabBar(
+          bottom: TabBar(
             isScrollable: true,
-            tabs: [
-              Tab(text: 'Verifications'),
-              Tab(text: 'Active trips'),
-              Tab(text: 'Billing review'),
-              Tab(text: 'Moderation'),
-              Tab(text: 'Manual entry'),
-            ],
+            tabs: [for (final t in AdminTab.values) Tab(text: t.label)],
           ),
         ),
         drawer: const AppMenuDrawer(),
-        body: const TabBarView(
-          children: [
-            _VerificationsTab(),
-            _ActiveTripsTab(),
-            _BillingReviewsTab(),
-            _ModerationTab(),
-            _ManualEntryTab(),
-          ],
+        body: SafeArea(
+          top: false,
+          child: TabBarView(
+            children: [
+              for (final t in AdminTab.values)
+                switch (t) {
+                  AdminTab.overview => const OverviewTab(),
+                  AdminTab.verifications => const _VerificationsTab(),
+                  AdminTab.activeTrips => const _ActiveTripsTab(),
+                  AdminTab.pastTrips => const PastTripsTab(),
+                  AdminTab.activity => const ActivityLogTab(),
+                  AdminTab.billing => const _BillingReviewsTab(),
+                  AdminTab.moderation => const _ModerationTab(),
+                  AdminTab.manualEntry => const _ManualEntryTab(),
+                },
+            ],
+          ),
         ),
       ),
     );
@@ -131,223 +149,12 @@ class _ActiveTripsTab extends ConsumerWidget {
               child: ListView.builder(
                 padding: const EdgeInsets.all(12),
                 itemCount: list.length,
-                itemBuilder: (context, i) => _ActiveTripRow(r: list[i]),
+                itemBuilder: (context, i) => AdminTripRow(trip: list[i]),
               ),
             ),
           ],
         );
       },
-    );
-  }
-}
-
-/// One active trip as an accessible, labelled, TAPPABLE row. Tapping opens a
-/// full-screen scrollable detail page (item 11), like the User side.
-class _ActiveTripRow extends StatelessWidget {
-  const _ActiveTripRow({required this.r});
-  final Request r;
-
-  @override
-  Widget build(BuildContext context) {
-    final when =
-        '${DateFormat.yMMMEd().format(r.scheduledDate)}, ${formatTime12h(r.startTime)}';
-    return Card(
-      child: Semantics(
-        button: true,
-        label:
-            '${r.requesterName ?? 'User'}, $when, status ${r.status.label}, '
-            '${r.acceptedCount} of ${r.numTravAcsers} TravAcsers filled. '
-            'Double tap to view details.',
-        excludeSemantics: true,
-        child: InkWell(
-          onTap:
-              () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => _AdminTripDetailScreen(request: r),
-                ),
-              ),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        r.requesterName ?? 'User',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 4),
-                      _cell(context, 'City', r.serviceCity.label),
-                      _cell(context, 'When', when),
-                      _cell(context, 'Status', r.status.label),
-                      _cell(
-                        context,
-                        'TravAcsers',
-                        '${r.acceptedCount} of ${r.numTravAcsers} filled',
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Icon(Icons.chevron_right),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _cell(BuildContext context, String label, String value) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 2),
-    child: Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(
-            text: '$label: ',
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          TextSpan(text: value),
-        ],
-      ),
-      style: Theme.of(context).textTheme.bodyMedium,
-    ),
-  );
-}
-
-/// Full-screen, scrollable detail for one active trip (admin view, item 11).
-/// Each field is an individual screen-reader node, plus the list of TravAcsers
-/// assigned to the trip and their status.
-class _AdminTripDetailScreen extends ConsumerWidget {
-  const _AdminTripDetailScreen({required this.request});
-  final Request request;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final r = request;
-    final when =
-        '${DateFormat.yMMMEd().format(r.scheduledDate)}, ${formatTime12h(r.startTime)}';
-    final assignments = ref.watch(requestAssignmentsProvider(r.id));
-    return Scaffold(
-      appBar: AppBar(title: const Text('Trip details')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _row(
-            context,
-            Icons.person_outline,
-            'User',
-            r.requesterName ?? 'User',
-          ),
-          _row(context, Icons.location_city, 'City', r.serviceCity.label),
-          _row(context, Icons.schedule, 'Trip time', when),
-          _row(context, Icons.flag_outlined, 'Status', r.status.label),
-          _row(context, Icons.my_location, 'Pick-up location', r.meetingPoint),
-          _row(context, Icons.place_outlined, 'Destination', r.destination),
-          _row(
-            context,
-            Icons.group_outlined,
-            'Travellers',
-            '${r.numTravellers}',
-          ),
-          _row(
-            context,
-            Icons.volunteer_activism_outlined,
-            'TravAcsers',
-            '${r.acceptedCount} of ${r.numTravAcsers} filled',
-          ),
-          _row(
-            context,
-            Icons.wc_outlined,
-            'Gender preference',
-            r.genderPreference.label,
-          ),
-          _row(
-            context,
-            Icons.timelapse,
-            'Expected duration',
-            '${r.expectedDurationMinutes} min',
-          ),
-          if (r.purpose != null && r.purpose!.isNotEmpty)
-            _row(context, Icons.info_outline, 'Purpose', r.purpose!),
-          if (r.specialNote != null && r.specialNote!.isNotEmpty)
-            _row(context, Icons.sticky_note_2_outlined, 'Note', r.specialNote!),
-          _row(
-            context,
-            Icons.currency_rupee,
-            'Estimated amount',
-            '₹${r.estimatedAmountInr}',
-          ),
-          const Divider(height: 28),
-          Semantics(
-            header: true,
-            child: Text(
-              'Assigned TravAcsers',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-          ),
-          const SizedBox(height: 4),
-          assignments.when(
-            loading:
-                () => const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: LinearProgressIndicator(),
-                ),
-            error: (e, _) => Text(failureMessage(e)),
-            data: (list) {
-              if (list.isEmpty) {
-                return const Text('No TravAcser has accepted yet.');
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final a in list)
-                    _row(
-                      context,
-                      Icons.directions_walk,
-                      a.volunteerName,
-                      '${a.tripStatus.label}'
-                      '${a.volunteerPhone != null ? ' · ${a.volunteerPhone}' : ''}',
-                    ),
-                ],
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _row(BuildContext context, IconData icon, String label, String value) {
-    return Semantics(
-      label: '$label: $value',
-      excludeSemantics: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '$label: ',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    TextSpan(text: value),
-                  ],
-                ),
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -414,39 +221,42 @@ class _BillingReviewScreen extends ConsumerWidget {
     final busy = ref.watch(adminControllerProvider).isLoading;
     return Scaffold(
       appBar: AppBar(title: const Text('Review trip payment')),
-      body: assignments.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text(failureMessage(e))),
-        data:
-            (list) => ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    request.requesterName ?? 'User',
-                    style: Theme.of(context).textTheme.titleLarge,
+      body: SafeArea(
+        top: false,
+        child: assignments.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => Center(child: Text(failureMessage(e))),
+          data:
+              (list) => ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      request.requesterName ?? 'User',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text('Current trip total: ₹${request.tripAmountInr ?? 0}'),
-                if (request.paymentReviewEndsAt != null)
-                  Text(
-                    'Automatic finalization: '
-                    '${DateFormat.yMMMd().add_jm().format(request.paymentReviewEndsAt!)}',
+                  const SizedBox(height: 4),
+                  Text('Current trip total: ₹${request.tripAmountInr ?? 0}'),
+                  if (request.paymentReviewEndsAt != null)
+                    Text(
+                      'Automatic finalization: '
+                      '${DateFormat.yMMMd().add_jm().format(request.paymentReviewEndsAt!)}',
+                    ),
+                  const SizedBox(height: 16),
+                  for (final assignment in list)
+                    if (assignment.tripStatus == TripStatus.completed)
+                      _expenseCard(context, ref, assignment, busy),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.check_circle_outline),
+                    label: const Text('Finalize amount and enable payment'),
+                    onPressed: busy ? null : () => _finalize(context, ref),
                   ),
-                const SizedBox(height: 16),
-                for (final assignment in list)
-                  if (assignment.tripStatus == TripStatus.completed)
-                    _expenseCard(context, ref, assignment, busy),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  icon: const Icon(Icons.check_circle_outline),
-                  label: const Text('Finalize amount and enable payment'),
-                  onPressed: busy ? null : () => _finalize(context, ref),
-                ),
-              ],
-            ),
+                ],
+              ),
+        ),
       ),
     );
   }
@@ -485,7 +295,7 @@ class _BillingReviewScreen extends ConsumerWidget {
                 icon: const Icon(Icons.receipt_long),
                 label: const Text('Open receipt'),
                 onPressed:
-                    () => _openReceipt(
+                    () => openTravelReceipt(
                       context,
                       ref,
                       assignment.receiptStoragePath!,
@@ -566,34 +376,6 @@ class _BillingReviewScreen extends ConsumerWidget {
     ok
         ? A11y.announce(context, 'Travel compensation updated.')
         : _adminError(context, ref);
-  }
-
-  Future<void> _openReceipt(
-    BuildContext context,
-    WidgetRef ref,
-    String path,
-  ) async {
-    try {
-      final url =
-          await ref.read(firebaseStorageProvider).ref(path).getDownloadURL();
-      final opened = await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!opened && context.mounted) {
-        _showReceiptError(context);
-      }
-    } on FirebaseException {
-      if (context.mounted) _showReceiptError(context);
-    }
-  }
-
-  void _showReceiptError(BuildContext context) {
-    const message = 'The receipt could not be opened. Please try again.';
-    A11y.announce(context, message);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(const SnackBar(content: Text(message)));
   }
 
   Future<void> _finalize(BuildContext context, WidgetRef ref) async {
@@ -693,6 +475,21 @@ class _ModerationTabState extends ConsumerState<_ModerationTab> {
               const SizedBox(height: 12),
               _accountSummary(context, selected),
             ],
+            if (selected != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.history),
+                  label: const Text('View account activity'),
+                  onPressed:
+                      () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder:
+                              (_) => AccountActivityScreen(account: selected),
+                        ),
+                      ),
+                ),
+              ),
             if (selected?.isBanned == true) ...[
               const SizedBox(height: 16),
               FilledButton.icon(
@@ -1162,17 +959,25 @@ class _PendingCard extends ConsumerWidget {
             if (v.address != null) _row(Icons.home_outlined, v.address!),
             if (v.gender != null) _row(Icons.person_outline, v.gender!.label),
             const SizedBox(height: 12),
+            // The theme's FilledButton is full-width, which has no finite size
+            // inside a Row, so both buttons must be Expanded.
             Row(
-              mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                OutlinedButton(
-                  onPressed: busy ? null : () => _reject(context, ref),
-                  child: const Text('Reject'),
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 52),
+                    ),
+                    onPressed: busy ? null : () => _reject(context, ref),
+                    child: const Text('Reject'),
+                  ),
                 ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  onPressed: busy ? null : () => _approve(context, ref),
-                  child: const Text('Approve'),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: busy ? null : () => _approve(context, ref),
+                    child: const Text('Approve'),
+                  ),
                 ),
               ],
             ),
