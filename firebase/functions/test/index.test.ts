@@ -134,7 +134,10 @@ describe("acceptRequest (slot-filling FCFS)", () => {
 
   it("rejects a second trip on the SAME day but allows a different day", async () => {
     await approvedVolunteer("vol");
-    const day1 = Date.now() + 24 * HOUR;
+    // Noon IST tomorrow, so three hours later is always the same calendar day.
+    const istOffset = 5.5 * HOUR;
+    const istToday = Math.floor((Date.now() + istOffset) / (24 * HOUR)) * 24 * HOUR;
+    const day1 = istToday + 36 * HOUR - istOffset;
     await broadcastRequest("r1", {scheduledStartAt: Timestamp.fromMillis(day1)});
     await broadcastRequest("r2", {scheduledStartAt: Timestamp.fromMillis(day1 + 3 * HOUR)});
     await broadcastRequest("r3", {scheduledStartAt: Timestamp.fromMillis(day1 + 48 * HOUR)});
