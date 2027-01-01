@@ -1,11 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/repositories/firestore_admin_repository.dart';
+import '../../domain/entities/audit_log_entry.dart';
 import '../../domain/entities/enums.dart';
 import '../../domain/entities/pending_volunteer.dart';
 import '../../domain/entities/profile.dart';
 import '../../domain/entities/request.dart';
 import '../../domain/repositories/admin_repository.dart';
+import '../../domain/repositories/request_repository.dart';
 import 'auth_providers.dart';
 import 'core_providers.dart';
 import 'request_providers.dart' show requestRepositoryProvider;
@@ -25,6 +27,58 @@ final pendingVolunteersProvider = StreamProvider<List<PendingVolunteer>>((ref) {
 final adminAccountsProvider = StreamProvider<List<Profile>>((ref) {
   return ref.watch(adminRepositoryProvider).watchAccounts();
 });
+
+/// Accounts by id, for showing names next to ids in the activity log.
+final adminAccountsByIdProvider = Provider<Map<String, Profile>>((ref) {
+  final accounts = ref.watch(adminAccountsProvider).value ?? const [];
+  return {for (final a in accounts) a.id: a};
+});
+
+typedef PastTripsQuery = ({PastTripFilter filter, DateTime? from, int limit});
+
+/// Finished trips for the admin history (autoDispose: each filter, period and
+/// page size is its own listener).
+final pastTripsProvider = StreamProvider.autoDispose
+    .family<PastTripsPage, PastTripsQuery>((ref, q) {
+      return ref
+          .watch(requestRepositoryProvider)
+          .watchPastTrips(filter: q.filter, from: q.from, limit: q.limit);
+    });
+
+final manualTripsProvider = StreamProvider.autoDispose
+    .family<ManualTripsPage, ({DateTime? from, int limit})>((ref, q) {
+      return ref
+          .watch(adminRepositoryProvider)
+          .watchManualTrips(from: q.from, limit: q.limit);
+    });
+
+/// One trip, kept live while its detail page is open.
+final adminTripProvider = StreamProvider.autoDispose.family<Request?, String>((
+  ref,
+  requestId,
+) {
+  return ref.watch(requestRepositoryProvider).watchTrip(requestId);
+});
+
+typedef AuditLogQuery =
+    ({AuditLogFilter filter, String? accountId, int limit});
+
+final auditLogProvider = StreamProvider.autoDispose
+    .family<AuditLogPage, AuditLogQuery>((ref, q) {
+      return ref
+          .watch(adminRepositoryProvider)
+          .watchAuditLog(
+            filter: q.filter,
+            accountId: q.accountId,
+            limit: q.limit,
+          );
+    });
+
+/// Everything logged for one trip, oldest first.
+final tripLogProvider = StreamProvider.autoDispose
+    .family<List<AuditLogEntry>, String>((ref, requestId) {
+      return ref.watch(adminRepositoryProvider).watchTripLog(requestId);
+    });
 
 /// Raw live stream of all active-STATUS trips (broadcast/assigned/started),
 /// oldest scheduled first. Filtered by [activeTripsProvider] before display.

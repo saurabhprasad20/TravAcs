@@ -39,6 +39,21 @@ class AppTheme {
           fontWeight: FontWeight.w700,
         ),
       ),
+      // Tab bars sit on the coloured header, where Material's default label
+      // colours (primary / onSurfaceVariant) are unreadable: the selected label
+      // would be primary-on-primary. Use the header's own contrast pair, and
+      // mark the selected tab by weight + underline so it is not colour-only.
+      tabBarTheme: TabBarThemeData(
+        labelColor: scheme.onPrimary,
+        unselectedLabelColor: scheme.onPrimary,
+        indicatorColor: scheme.onPrimary,
+        dividerColor: Colors.transparent,
+        labelStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        unselectedLabelStyle: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
       // Rounded, gently elevated cards with a subtle surface tint — more depth
       // than flat mono cards, while text keeps onSurface contrast.
       cardTheme: CardThemeData(

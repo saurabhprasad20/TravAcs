@@ -8,6 +8,14 @@ import {getAuth} from "firebase-admin/auth";
 import {getFirestore, FieldValue, Timestamp} from "firebase-admin/firestore";
 import {getMessaging} from "firebase-admin/messaging";
 import * as crypto from "crypto";
+import {scrubAuditReasons} from "./auditLog";
+
+export {
+  auditRequestWrites,
+  auditAssignmentWrites,
+  auditProfileWrites,
+  auditManualTrips,
+} from "./auditLog";
 
 initializeApp();
 const db = getFirestore();
@@ -571,6 +579,7 @@ export const completeTrip = onCall({region: REGION}, async (req) => {
     // amounts above are kept only as the breakdown/payout reference.
     tx.update(reqRef, {
       status: "completed",
+      completedBy: uid,
       tripAmountInr: tripTotalInr,
       paymentStatus: "pending",
       paymentReviewStatus: "pending",
@@ -807,6 +816,7 @@ export const cancelTrip = onCall({region: REGION}, async (req) => {
           // now-cancelled assignment (which would double-decrement the count).
           tx.update(d.ref, {
             tripStatus: "cancelled",
+            cancelledBy: "requester",
             rescheduleStatus: FieldValue.delete(),
             rescheduleDeadlineAt: FieldValue.delete(),
           });
@@ -823,6 +833,7 @@ export const cancelTrip = onCall({region: REGION}, async (req) => {
       }
       tx.update(myAssign!.ref, {
         tripStatus: "cancelled",
+        cancelledBy: "volunteer",
         rescheduleStatus: FieldValue.delete(),
         rescheduleDeadlineAt: FieldValue.delete(),
       });
@@ -1512,6 +1523,7 @@ export async function deleteAccountData(
   }
   await writer.close();
 
+  await scrubAuditReasons(uid);
   await db.recursiveDelete(db.collection("devices").doc(uid));
   await db.recursiveDelete(db.collection("profiles").doc(uid));
   await deleteAuthUser(uid);
@@ -1557,6 +1569,7 @@ export const setAccountBan = onCall({region: REGION, invoker: "public"}, async (
       bannedBy: FieldValue.delete(),
       bannedAt: FieldValue.delete(),
       banLiftedAt: FieldValue.serverTimestamp(),
+      banLiftedBy: req.auth!.uid,
     });
     return {ok: true, code: "UNBANNED"};
   }
@@ -1580,6 +1593,7 @@ export const setAccountBan = onCall({region: REGION, invoker: "public"}, async (
     bannedBy: req.auth!.uid,
     bannedAt: FieldValue.serverTimestamp(),
     banLiftedAt: FieldValue.delete(),
+    banLiftedBy: FieldValue.delete(),
   });
   await pushToUser(
     uid,

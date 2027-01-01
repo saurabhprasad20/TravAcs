@@ -36,6 +36,8 @@ class Request {
     this.requesterPaidAt,
     this.paymentReviewStatus,
     this.paymentReviewEndsAt,
+    this.cancelReason,
+    this.razorpayPaymentId,
   });
 
   final String id;
@@ -104,6 +106,12 @@ class Request {
   final DateTime? requesterPaidAt;
   final String? paymentReviewStatus;
   final DateTime? paymentReviewEndsAt;
+
+  /// Why the server cancelled the trip (`no_travacser`); null when the User did.
+  final String? cancelReason;
+
+  /// Razorpay's id for the payment, for looking it up in their dashboard.
+  final String? razorpayPaymentId;
 
   /// True once the whole trip has been paid for.
   bool get isPaid => requesterPaidAt != null;
