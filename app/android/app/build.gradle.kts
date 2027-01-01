@@ -7,6 +7,15 @@ val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use(keystoreProperties::load)
 }
+// Opt-in for contributors running against the local Firebase emulators: with
+// travacs.devBuild=true in the gitignored local.properties, debug builds install
+// alongside the release app. See "Local development with emulators" in AGENTS.md.
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    FileInputStream(localPropertiesFile).use(localProperties::load)
+}
+val devBuild = localProperties.getProperty("travacs.devBuild") == "true"
 val releaseTaskRequested =
     gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
 if (releaseTaskRequested && !keystorePropertiesFile.exists()) {
@@ -45,6 +54,7 @@ android {
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["appLabel"] = "TravAcs"
     }
 
     signingConfigs {
@@ -59,6 +69,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (devBuild) {
+                applicationIdSuffix = ".dev"
+                manifestPlaceholders["appLabel"] = "TravAcs Dev"
+            }
+        }
         release {
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
