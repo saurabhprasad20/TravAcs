@@ -28,7 +28,7 @@ flutter test                          # all offline tests
 flutter test test/domain_test.dart    # one file
 flutter test --plain-name "substring" # tests whose name matches
 
-# Backend tests (run in firebase/). Need Java. On JDK 17, pin firebase-tools@13; CI uses JDK 21 + latest.
+# Backend tests (run in firebase/). Need Java. On JDK 17, pin firebase-tools@13; CI uses JDK 21 + firebase-tools@15.
 npx -y firebase-tools@13 emulators:exec --only firestore --project demo-travacs "npm --prefix rules-tests test"
 npx -y firebase-tools@13 emulators:exec --only firestore,storage --project demo-travacs "npm --prefix rules-tests run test:storage"
 npx -y firebase-tools@13 emulators:exec --only firestore --project demo-travacs "npm --prefix functions test"

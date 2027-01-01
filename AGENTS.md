@@ -316,7 +316,7 @@ Key build values (from `app/android/app/build.gradle.kts` + `settings.gradle.kts
   and `google-services.json` are not in the repo.
 - **Firebase emulator needs Java**, but the global `firebase-tools` v15 requires **Java 21+** while
   this machine has **JDK 17**. Workaround: pin **`npx -y firebase-tools@13`** for emulator commands
-  (it accepts Java 17). CI uses JDK 21 + latest firebase-tools instead.
+  (it accepts Java 17). CI uses JDK 21 + firebase-tools@15 instead.
 - **MIUI** blocks `adb install` unless "Install via USB" is enabled (needs a Mi account); tap-installing
   the APK from a file also works. `install -r` worked in the last session.
 - **Long commands run in the foreground** — background shell commands get killed on this machine.
@@ -472,7 +472,7 @@ flutter run --dart-define=FIREBASE_EMULATOR_HOST=127.0.0.1
 Runs on every push + PR. Two test jobs plus a gated deploy:
 - **flutter-tests** — writes a stub `firebase_options.dart` (the real one is gitignored), then
   `flutter pub get` → `flutter analyze` → `flutter test`.
-- **backend-tests** — sets up **JDK 21** + latest `firebase-tools`, `npm ci`, then `emulators:exec`
+- **backend-tests** — sets up **JDK 21** + `firebase-tools@15`, `npm ci`, then `emulators:exec`
   for the Firestore rules (43), Storage rules (5) and functions (71) suites.
 - **deploy** — runs **only on a push to `master`** (or an owner-triggered `workflow_dispatch`) after
   both test jobs pass. Deploys `functions,firestore:rules,firestore:indexes,storage,hosting` to
